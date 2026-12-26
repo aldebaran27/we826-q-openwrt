@@ -1,0 +1,262 @@
+diff --git a/target/linux/ath79/dts/qca9531_zbtlink_zbt-we826-q.dts b/target/linux/ath79/dts/qca9531_zbtlink_zbt-we826-q.dts
+new file mode 100644
+index 000000000..37cfa98a4
+--- /dev/null
++++ b/target/linux/ath79/dts/qca9531_zbtlink_zbt-we826-q.dts
+@@ -0,0 +1,202 @@
++// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
++
++#include "qca953x.dtsi"
++
++#include <dt-bindings/gpio/gpio.h>
++#include <dt-bindings/input/input.h>
++#include <dt-bindings/leds/common.h>
++
++/*
++ * DRAFT - untested on hardware. Items marked VERIFY need confirming.
++ */
++/ {
++	model = "Zbtlink ZBT-WE826-Q";
++	compatible = "zbtlink,zbt-we826-q", "qca,qca9531";
++
++	aliases {
++		label-mac-device = &eth1;
++	};
++
++	gpio-export {
++		compatible = "gpio-export";
++
++		modem-power {
++			gpio-export,name = "modem-power";
++			gpio-export,output = <1>;
++			gpios = <&gpio 1 GPIO_ACTIVE_HIGH>;
++		};
++	};
++
++	keys {
++		compatible = "gpio-keys";
++
++		reset {
++			label = "reset";
++			gpios = <&gpio 17 GPIO_ACTIVE_LOW>;
++			linux,code = <KEY_RESTART>;
++			debounce-interval = <60>;
++		};
++	};
++
++	/* Power LED is not GPIO controlled, "USB" LED is driven by the modem */
++	leds {
++		compatible = "gpio-leds";
++		pinctrl-names = "default";
++		pinctrl-0 = <&enable_led_pins>;
++
++		wlan {
++			function = LED_FUNCTION_WLAN;
++			color = <LED_COLOR_ID_BLUE>;
++			gpios = <&gpio 12 GPIO_ACTIVE_LOW>;
++			linux,default-trigger = "phy0tpt";
++		};
++
++		wan {
++			function = LED_FUNCTION_WAN;
++			color = <LED_COLOR_ID_BLUE>;
++			gpios = <&gpio 4 GPIO_ACTIVE_LOW>;
++		};
++
++		lan1 {
++			function = LED_FUNCTION_LAN;
++			function-enumerator = <1>;
++			color = <LED_COLOR_ID_BLUE>;
++			gpios = <&gpio 11 GPIO_ACTIVE_LOW>;
++		};
++
++		lan2 {
++			function = LED_FUNCTION_LAN;
++			function-enumerator = <2>;
++			color = <LED_COLOR_ID_BLUE>;
++			gpios = <&gpio 14 GPIO_ACTIVE_LOW>;
++		};
++
++		lan3 {
++			function = LED_FUNCTION_LAN;
++			function-enumerator = <3>;
++			color = <LED_COLOR_ID_BLUE>;
++			gpios = <&gpio 15 GPIO_ACTIVE_LOW>;
++		};
++
++		lan4 {
++			function = LED_FUNCTION_LAN;
++			function-enumerator = <4>;
++			color = <LED_COLOR_ID_BLUE>;
++			gpios = <&gpio 16 GPIO_ACTIVE_LOW>;
++		};
++	};
++
++	watchdog {
++		compatible = "linux,wdt-gpio";
++		gpios = <&gpio 2 GPIO_ACTIVE_HIGH>;
++		hw_algo = "toggle";
++		/* VERIFY: real timeout unknown, vendor toggles about once a second */
++		hw_margin_ms = <2000>;
++		always-running;
++	};
++};
++
++/* The external watchdog is the one that can reset the board */
++&wdt {
++	status = "disabled";
++};
++
++&pinmux {
++	/* GPIO 4, 11, 12, 14, 15 and 16 as plain GPIO outputs */
++	enable_led_pins: pinmux_enable_led_pins {
++		pinctrl-single,bits = <0x04 0x0 0x000000ff>,
++				      <0x08 0x0 0xff000000>,
++				      <0x0c 0x0 0xffff00ff>,
++				      <0x10 0x0 0x000000ff>;
++	};
++};
++
++&gpio {
++	/* GPIO 0-3 are shared with JTAG */
++	pinctrl-names = "default";
++	pinctrl-0 = <&jtag_disable_pins>;
++};
++
++/* On-board 4-port hub; the modem slot is hub port 3 */
++&usb0 {
++	status = "okay";
++};
++
++&usb_phy {
++	status = "okay";
++};
++
++&spi {
++	status = "okay";
++
++	flash@0 {
++		compatible = "jedec,spi-nor";
++		reg = <0>;
++		spi-max-frequency = <25000000>;
++
++		partitions {
++			compatible = "fixed-partitions";
++			#address-cells = <1>;
++			#size-cells = <1>;
++
++			partition@0 {
++				label = "u-boot";
++				reg = <0x000000 0x020000>;
++				read-only;
++			};
++
++			partition@20000 {
++				compatible = "tplink,firmware";
++				label = "firmware";
++				reg = <0x020000 0xfd0000>;
++			};
++
++			partition@ff0000 {
++				label = "art";
++				reg = <0xff0000 0x010000>;
++				read-only;
++
++				nvmem-layout {
++					compatible = "fixed-layout";
++					#address-cells = <1>;
++					#size-cells = <1>;
++
++					macaddr_art_0: macaddr@0 {
++						reg = <0x0 0x6>;
++					};
++
++					macaddr_art_6: macaddr@6 {
++						reg = <0x6 0x6>;
++					};
++
++					cal_art_1000: calibration@1000 {
++						reg = <0x1000 0x440>;
++					};
++				};
++			};
++		};
++	};
++};
++
++/* WAN */
++&eth0 {
++	status = "okay";
++
++	phy-handle = <&swphy4>;
++
++	nvmem-cells = <&macaddr_art_0>;
++	nvmem-cell-names = "mac-address";
++};
++
++/* LAN */
++&eth1 {
++	nvmem-cells = <&macaddr_art_6>;
++	nvmem-cell-names = "mac-address";
++};
++
++&wmac {
++	status = "okay";
++
++	nvmem-cells = <&cal_art_1000>;
++	nvmem-cell-names = "calibration";
++};
+diff --git a/target/linux/ath79/generic/base-files/etc/board.d/01_leds b/target/linux/ath79/generic/base-files/etc/board.d/01_leds
+index efbb8a693..6ace04852 100644
+--- a/target/linux/ath79/generic/base-files/etc/board.d/01_leds
++++ b/target/linux/ath79/generic/base-files/etc/board.d/01_leds
+@@ -565,6 +565,13 @@ zbtlink,zbt-wd323)
+ 	ucidef_set_led_switch "lan1" "LAN1" "orange:lan1" "switch0" "0x10"
+ 	ucidef_set_led_switch "lan2" "LAN2" "orange:lan2" "switch0" "0x08"
+ 	;;
++zbtlink,zbt-we826-q)
++	ucidef_set_led_netdev "wan" "WAN" "blue:wan" "eth1"
++	ucidef_set_led_switch "lan1" "LAN1" "blue:lan-1" "switch0" "0x02"
++	ucidef_set_led_switch "lan2" "LAN2" "blue:lan-2" "switch0" "0x04"
++	ucidef_set_led_switch "lan3" "LAN3" "blue:lan-3" "switch0" "0x08"
++	ucidef_set_led_switch "lan4" "LAN4" "blue:lan-4" "switch0" "0x10"
++	;;
+ zyxel,nwa1100-nh)
+ 	ucidef_set_led_netdev "lan_data" "LAN_DATA" "amber:lan" "eth0" "tx rx"
+ 	ucidef_set_led_netdev "lan_link" "LAN_LINK" "green:lan" "eth0" "link"
+diff --git a/target/linux/ath79/generic/base-files/etc/board.d/02_network b/target/linux/ath79/generic/base-files/etc/board.d/02_network
+index 26ef1774d..1f8f648ca 100644
+--- a/target/linux/ath79/generic/base-files/etc/board.d/02_network
++++ b/target/linux/ath79/generic/base-files/etc/board.d/02_network
+@@ -282,7 +282,8 @@ ath79_setup_interfaces()
+ 	qca,ap143-8m|\
+ 	qca,ap143-16m|\
+ 	tplink,tl-wr841hp-v3|\
+-	tplink,tl-wdr6500-v2)
++	tplink,tl-wdr6500-v2|\
++	zbtlink,zbt-we826-q)
+ 		ucidef_set_interface_wan "eth1"
+ 		ucidef_add_switch "switch0" \
+ 			"0@eth0" "1:lan" "2:lan" "3:lan" "4:lan"
+diff --git a/target/linux/ath79/image/generic.mk b/target/linux/ath79/image/generic.mk
+index 4c7feced7..3bbd226c1 100644
+--- a/target/linux/ath79/image/generic.mk
++++ b/target/linux/ath79/image/generic.mk
+@@ -3444,6 +3444,17 @@ define Device/zbtlink_zbt-wd323
+ endef
+ TARGET_DEVICES += zbtlink_zbt-wd323
+ 
++define Device/zbtlink_zbt-we826-q
++  $(Device/tplink-16mlzma)
++  SOC := qca9531
++  DEVICE_VENDOR := Zbtlink
++  DEVICE_MODEL := ZBT-WE826-Q
++  DEVICE_PACKAGES := kmod-usb2 kmod-usb-serial-option kmod-usb-net-qmi-wwan uqmi
++  TPLINK_HWID := 0x3C00010B
++  IMAGES := sysupgrade.bin
++endef
++TARGET_DEVICES += zbtlink_zbt-we826-q
++
+ define Device/zyxel_nwa11xx
+   $(Device/loader-okli-uimage)
+   SOC := ar9342
