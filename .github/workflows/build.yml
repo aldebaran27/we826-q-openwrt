@@ -127,7 +127,7 @@ jobs:
           if [ -f target/linux/ath79/dts/qca9531_zbtlink_zbt-we826-q.dts ]; then
             echo "This OpenWrt release already supports the board, no patch needed"
           else
-            git apply --verbose ../board/zbt-we826-q-draft.patch
+            git apply --verbose ../board/zbt-we826-q.patch
           fi
 
       - name: Add the first-boot settings

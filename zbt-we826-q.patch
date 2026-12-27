@@ -3,7 +3,7 @@ new file mode 100644
 index 000000000..37cfa98a4
 --- /dev/null
 +++ b/target/linux/ath79/dts/qca9531_zbtlink_zbt-we826-q.dts
-@@ -0,0 +1,202 @@
+@@ -0,0 +1,199 @@
 +// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
 +
 +#include "qca953x.dtsi"
@@ -12,9 +12,6 @@ index 000000000..37cfa98a4
 +#include <dt-bindings/input/input.h>
 +#include <dt-bindings/leds/common.h>
 +
-+/*
-+ * DRAFT - untested on hardware. Items marked VERIFY need confirming.
-+ */
 +/ {
 +	model = "Zbtlink ZBT-WE826-Q";
 +	compatible = "zbtlink,zbt-we826-q", "qca,qca9531";
@@ -96,7 +93,7 @@ index 000000000..37cfa98a4
 +		compatible = "linux,wdt-gpio";
 +		gpios = <&gpio 2 GPIO_ACTIVE_HIGH>;
 +		hw_algo = "toggle";
-+		/* VERIFY: real timeout unknown, vendor toggles about once a second */
++		/* Timeout is undocumented, vendor firmware toggles about once a second */
 +		hw_margin_ms = <2000>;
 +		always-running;
 +	};
