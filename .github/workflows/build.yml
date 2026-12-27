@@ -1,3 +1,6 @@
+# Use this same file in both repositories:
+#   public  - no first-boot.sh: generic images with OpenWrt's default settings
+#   private - with first-boot.sh: the same images with your settings baked in
 name: Build OpenWrt for ZBT WE826-Q
 
 on:
@@ -23,13 +26,44 @@ env:
   UPSTREAM: https://github.com/openwrt/openwrt.git
   # Older tags than this are ignored
   FIRST_TAG: v25.12.7
+  # Added to OpenWrt's defaults for this board
+  PACKAGES: >-
+    luci luci-ssl
+    modemmanager luci-proto-modemmanager
+    kmod-usb-net-cdc-mbim kmod-usb-net-qmi-wwan kmod-usb-serial-option
+    464xlat
+    wireguard-tools luci-proto-wireguard
+    vnstat2 luci-app-vnstat2
 
 jobs:
   find-tags:
     runs-on: ubuntu-24.04
     outputs:
       tags: ${{ steps.find.outputs.tags }}
+      personal: ${{ steps.mode.outputs.personal }}
     steps:
+      - name: Get this repository
+        uses: actions/checkout@v7
+
+      - name: Generic or personal build
+        id: mode
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ ! -e first-boot.sh ]; then
+            echo "Generic build"
+            echo "personal=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          visibility=$(gh api "repos/$GITHUB_REPOSITORY" --jq .visibility)
+          if [ "$visibility" != private ]; then
+            echo "::error::first-boot.sh holds private settings, but this repository is $visibility. Nothing was built."
+            exit 1
+          fi
+          echo "Personal build"
+          echo "personal=true" >> "$GITHUB_OUTPUT"
+
       - name: Find OpenWrt tags without a release here
         id: find
         env:
@@ -96,11 +130,17 @@ jobs:
             git apply --verbose ../board/zbt-we826-q-draft.patch
           fi
 
+      - name: Add the first-boot settings
+        if: needs.find-tags.outputs.personal == 'true'
+        run: |
+          sh -n board/first-boot.sh
+          install -D -m 0755 board/first-boot.sh openwrt/files/etc/uci-defaults/99-first-boot
+
       - name: Get package feeds
         working-directory: openwrt
         run: |
           ./scripts/feeds update packages luci
-          ./scripts/feeds install luci luci-ssl luci-proto-qmi
+          ./scripts/feeds install -a
 
       - name: Configure
         working-directory: openwrt
@@ -110,13 +150,13 @@ jobs:
           CONFIG_TARGET_ath79_generic=y
           CONFIG_TARGET_ath79_generic_DEVICE_zbtlink_zbt-we826-q=y
           CONFIG_TARGET_ROOTFS_INITRAMFS=y
-          CONFIG_PACKAGE_luci=y
-          CONFIG_PACKAGE_luci-ssl=y
-          CONFIG_PACKAGE_luci-proto-qmi=y
           EOF
+          for p in $PACKAGES; do echo "CONFIG_PACKAGE_$p=y"; done >> .config
           make defconfig
-          for s in TARGET_ath79_generic_DEVICE_zbtlink_zbt-we826-q PACKAGE_luci PACKAGE_luci-ssl PACKAGE_luci-proto-qmi; do
-            grep -q "^CONFIG_$s=y" .config || { echo "::error::$s was not selected"; exit 1; }
+          grep -q '^CONFIG_TARGET_ath79_generic_DEVICE_zbtlink_zbt-we826-q=y' .config ||
+            { echo "::error::The board was not selected"; exit 1; }
+          for p in $PACKAGES; do
+            grep -q "^CONFIG_PACKAGE_$p=y" .config || { echo "::error::Package $p was not selected"; exit 1; }
           done
 
       - name: Download sources
@@ -171,6 +211,7 @@ jobs:
         tag: ${{ fromJSON(needs.find-tags.outputs.tags) }}
     env:
       TAG: ${{ matrix.tag }}
+      PERSONAL: ${{ needs.find-tags.outputs.personal }}
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
@@ -188,10 +229,17 @@ jobs:
             gh release upload "$TAG" out/* --clobber
             exit 0
           fi
+          if [ "$PERSONAL" = true ]; then
+            settings="**Private: these images contain a Wi-Fi key and home network details. Do not share them.**"
+          else
+            settings="First start: http://192.168.1.1 over a LAN cable, no password set, Wi-Fi off."
+          fi
           cat > notes.md <<EOF
           OpenWrt $TAG for the ZBT WE826-Q and WE826-Q-WD, built automatically from the official source plus this repository's board patch.
 
           This is an unofficial build and has not been tested on a router.
+
+          $settings
 
           - \`squashfs-sysupgrade.bin\`: upgrade a router that already runs OpenWrt for this board
           - \`initramfs-kernel.bin\`: runs from memory only, for testing
