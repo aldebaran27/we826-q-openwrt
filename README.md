@@ -16,7 +16,7 @@ Tested on five WE826-Q-WD routers with OpenWrt 25.12.7. Later releases are built
 | Install, reboot, saved settings | Works |
 | 2.4 GHz Wi-Fi | Works |
 | LAN ports 1-4 | Works |
-| WAN port | Detected, not cable-tested yet |
+| WAN port | Connects to a cable. Internet access through it is not tested yet |
 | Quectel EC25 modem and its power control | Works. Going online with a SIM is not tested yet |
 | Hardware watchdog | Works |
 | Reset button | Works |
