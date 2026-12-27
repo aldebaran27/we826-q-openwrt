@@ -1,19 +1,71 @@
 name: Build OpenWrt for ZBT WE826-Q
 
 on:
+  # Look for new OpenWrt tags once a day
+  schedule:
+    - cron: "23 7 * * *"
+  # Build by hand: leave the box empty for "whatever is missing"
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "OpenWrt tag to build or rebuild, e.g. v25.12.7 (empty = all missing)"
+        required: false
+        default: ""
 
 permissions:
   contents: read
 
+concurrency:
+  group: we826-q-build
+  cancel-in-progress: false
+
 env:
-  # OpenWrt main, the commit the board patch was written against
-  OPENWRT_COMMIT: 1e7005674ee9c266bdf60dc05e3ecbd083845e27
+  UPSTREAM: https://github.com/openwrt/openwrt.git
+  # Older tags than this are ignored
+  FIRST_TAG: v25.12.7
 
 jobs:
+  find-tags:
+    runs-on: ubuntu-24.04
+    outputs:
+      tags: ${{ steps.find.outputs.tags }}
+    steps:
+      - name: Find OpenWrt tags without a release here
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          WANTED: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          pattern='^v[0-9]+\.[0-9]+\.[0-9]+(-rc[0-9]+)?$'
+          git ls-remote --tags --refs "$UPSTREAM" |
+            sed 's#.*refs/tags/##' | grep -E "$pattern" > upstream.txt
+          if [ -n "$WANTED" ]; then
+            grep -Fx -- "$WANTED" upstream.txt > todo.txt ||
+              { echo "::error::OpenWrt has no tag called $WANTED"; exit 1; }
+          else
+            gh release list --limit 1000 --json tagName --jq '.[].tagName' > done.txt
+            # "~" makes release candidates sort before their final release
+            { cat upstream.txt; echo "$FIRST_TAG"; } | sed 's/-rc/~rc/' | sort -uV |
+              sed 's/~rc/-rc/' | sed -n "/^${FIRST_TAG//./\\.}\$/,\$p" |
+              { grep -Fxv -f done.txt || true; } > todo.txt
+          fi
+          echo "To build:"; cat todo.txt
+          echo "tags=$(jq -Rnc '[inputs | select(length > 0)]' < todo.txt)" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: find-tags
+    if: needs.find-tags.outputs.tags != '[]'
     runs-on: ubuntu-24.04
     timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        tag: ${{ fromJSON(needs.find-tags.outputs.tags) }}
+    env:
+      TAG: ${{ matrix.tag }}
     steps:
       - name: Get the board patch
         uses: actions/checkout@v7
@@ -33,21 +85,22 @@ jobs:
             python3-setuptools rsync swig unzip zlib1g-dev file wget zstd
 
       - name: Get OpenWrt
-        run: |
-          git init -q openwrt
-          cd openwrt
-          git fetch -q --depth 1 https://github.com/openwrt/openwrt.git "$OPENWRT_COMMIT"
-          git checkout -q FETCH_HEAD
+        run: git clone -q --depth 1 --branch "$TAG" "$UPSTREAM" openwrt
 
       - name: Apply the board patch
         working-directory: openwrt
-        run: git apply --verbose ../board/zbt-we826-q-draft.patch
+        run: |
+          if [ -f target/linux/ath79/dts/qca9531_zbtlink_zbt-we826-q.dts ]; then
+            echo "This OpenWrt release already supports the board, no patch needed"
+          else
+            git apply --verbose ../board/zbt-we826-q-draft.patch
+          fi
 
       - name: Get package feeds
         working-directory: openwrt
         run: |
           ./scripts/feeds update packages luci
-          ./scripts/feeds install luci luci-proto-qmi
+          ./scripts/feeds install luci luci-ssl luci-proto-qmi
 
       - name: Configure
         working-directory: openwrt
@@ -58,11 +111,13 @@ jobs:
           CONFIG_TARGET_ath79_generic_DEVICE_zbtlink_zbt-we826-q=y
           CONFIG_TARGET_ROOTFS_INITRAMFS=y
           CONFIG_PACKAGE_luci=y
+          CONFIG_PACKAGE_luci-ssl=y
           CONFIG_PACKAGE_luci-proto-qmi=y
           EOF
           make defconfig
-          grep -q '^CONFIG_TARGET_ath79_generic_DEVICE_zbtlink_zbt-we826-q=y' .config
-          grep -q '^CONFIG_PACKAGE_luci=y' .config
+          for s in TARGET_ath79_generic_DEVICE_zbtlink_zbt-we826-q PACKAGE_luci PACKAGE_luci-ssl PACKAGE_luci-proto-qmi; do
+            grep -q "^CONFIG_$s=y" .config || { echo "::error::$s was not selected"; exit 1; }
+          done
 
       - name: Download sources
         working-directory: openwrt
@@ -75,28 +130,76 @@ jobs:
           make -j"$(nproc)" 2>&1 | tee build.log ||
             make -j1 V=s 2>&1 | tee build-verbose.log
 
-      - name: Check that both images exist
-        working-directory: openwrt/bin/targets/ath79/generic
+      - name: Collect the images
         run: |
-          ls -l
-          ls ./*we826-q-initramfs-kernel.bin ./*we826-q-squashfs-sysupgrade.bin
+          set -euo pipefail
+          mkdir out
+          cp openwrt/bin/targets/ath79/generic/*we826-q* out/
+          cd out
+          ls ./*we826-q*initramfs-kernel.bin ./*we826-q*squashfs-sysupgrade.bin
+          sha256sum -- * > sha256sums
+          cat sha256sums
 
       - name: Save the images
         uses: actions/upload-artifact@v7
         with:
-          name: we826-q-images
-          path: |
-            openwrt/bin/targets/ath79/generic/*we826-q*
-            openwrt/bin/targets/ath79/generic/sha256sums
+          name: we826-q-images-${{ matrix.tag }}
+          path: out/
           if-no-files-found: error
 
       - name: Save the logs
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: build-logs
+          name: build-logs-${{ matrix.tag }}
           path: |
             openwrt/build*.log
             openwrt/.config
           include-hidden-files: true
           if-no-files-found: ignore
+
+  release:
+    needs: [find-tags, build]
+    # Publish every tag that built, even if another one failed
+    if: ${{ !cancelled() && needs.find-tags.outputs.tags != '' && needs.find-tags.outputs.tags != '[]' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        tag: ${{ fromJSON(needs.find-tags.outputs.tags) }}
+    env:
+      TAG: ${{ matrix.tag }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Get the images
+        uses: actions/download-artifact@v8
+        with:
+          name: we826-q-images-${{ matrix.tag }}
+          path: out
+
+      - name: Publish the release
+        run: |
+          set -euo pipefail
+          (cd out && sha256sum -c sha256sums)
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" out/* --clobber
+            exit 0
+          fi
+          cat > notes.md <<EOF
+          OpenWrt $TAG for the ZBT WE826-Q and WE826-Q-WD, built automatically from the official source plus this repository's board patch.
+
+          This is an unofficial build and has not been tested on a router.
+
+          - \`squashfs-sysupgrade.bin\`: upgrade a router that already runs OpenWrt for this board
+          - \`initramfs-kernel.bin\`: runs from memory only, for testing
+          - \`sha256sums\`: checksums
+
+          Only for the QCA9531 model. Do not use it on the MediaTek WE826 models.
+          EOF
+          pre=""
+          case "$TAG" in *-rc*) pre="--prerelease" ;; esac
+          gh release create "$TAG" out/* --title "OpenWrt $TAG for WE826-Q" \
+            --notes-file notes.md --target "$GITHUB_SHA" $pre
